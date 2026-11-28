@@ -83,6 +83,7 @@ list_campaigns(offset, limit) / get_events(offset, limit)          paged, no glo
   leading validator's explanation and may differ between validators in which element is missing.
 * **Second wallets.** The sponsor's own address cannot submit, but a sponsor can post from another wallet. It still
   has to publish a post that meets the brief, on the declared site, before honest creators in the queue.
+* **One post per address, not per person.** A creator with several wallets can take several paid slots.
 * **The post staying up.** The contract judges the post as it was at submission and does not check later that it
   was not deleted.
 * **Queue speed.** A claim before the final deadline waits for every earlier post to be decided. A post nobody can
