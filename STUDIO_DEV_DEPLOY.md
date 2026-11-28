@@ -26,7 +26,7 @@ CI runs the same comparison on every push (`scripts/verify_deployment.py`).
 ## Runner
 
 The runner listed as current for `py-genlayer` on the
-[official runners page](https://sdk.genlayer.com/main/executors/v0.4/python-sdk/available-runners.html) on 2026-11-24:
+[official runners page](https://sdk.genlayer.com/main/executor/v0.4.0-rc1/python-sdk/available-runners.html) on 2026-11-24:
 `py-genlayer:kzybg95x1gn21dw72m7hyg0maaap04n4nx55j9yt6fkdqxtz6bz0` (GenVM v0.4; the `# v0.3.0` header line is accepted).
 
 ## Lint
