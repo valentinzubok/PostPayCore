@@ -87,6 +87,8 @@ list_campaigns(offset, limit) / get_events(offset, limit)          paged, no glo
   was not deleted.
 * **Queue speed.** A claim before the final deadline waits for every earlier post to be decided. A post nobody can
   judge delays later claims until the final deadline, never longer.
+* **Injection resistance is unit-tested only.** Posts are fenced and flagged in tests; no injection post was run
+  against live validators.
 
 ## Live
 
