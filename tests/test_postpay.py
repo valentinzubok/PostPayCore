@@ -7,6 +7,7 @@ budget queue in submission order, the deadlines (rule and refund never overlap),
 evidence kept per round, registry capacity, refused payable calls, books that balance.
 """
 
+import hashlib
 import json
 import pathlib
 import random
@@ -1236,3 +1237,45 @@ def test_the_books_balance_through_a_random_run(env):
     assert gl.balance == 0 and books(gl, c)
     paid = {a for a, _ in gl.transfers}
     assert paid <= set(people + [SPONSOR])
+
+
+# Non-Latin text: the caps count characters (not bytes) and the stored hash is sha-256 of utf-8.
+def wide(n):
+    """Exactly n characters of Cyrillic and emoji, with nothing a normaliser would collapse."""
+    return ("Отчёт🙂" * (n // 6 + 1))[:n]
+
+
+def sha(text):
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def test_unicode_post_at_the_cap_is_counted_in_characters(env):
+    mod, gl, c = env
+    open_c(gl, c)
+    base = post_text(mod, ALICE)
+    text = base + " " + wide(2000 - len(base) - 1)
+    assert len(text) == 2000 and len(text.encode("utf-8")) > 2000
+    submit(mod, gl, c, ALICE, text=text)
+    frozen = post(c, 0)
+    assert frozen["total_chars"] == 2000 and frozen["content_hash"] == sha(frozen["text"])
+
+
+def test_unicode_post_one_character_over_the_cap_is_refused(env):
+    mod, gl, c = env
+    open_c(gl, c)
+    base = post_text(mod, ALICE)
+    with pytest.raises(user_error(mod), match="at most 2000"):
+        submit(mod, gl, c, ALICE, text=base + " " + wide(2000 - len(base)))
+
+
+def test_the_last_of_more_than_a_hundred_posts_can_still_be_claimed(env):
+    mod, gl, c = env
+    open_c(gl, c, max_posts="1", s_window=str(10 * HOUR), r_window=str(10 * HOUR))
+    creators = ["0x%040x" % (0x5000 + i) for i in range(101)]
+    for i, who in enumerate(creators):
+        submit(mod, gl, c, who, name="p%d" % i, text=post_text(mod, who) + " number %d" % i)
+    rule(gl, c, index=100)
+    advance(gl, 21 * HOUR)  # past the final deadline: the 100 unruled posts count as not approved
+    as_(gl, creators[100])
+    c.claim("c1", 100)
+    assert json.loads(c.get_campaign("c1"))["paid_count"] == 1
