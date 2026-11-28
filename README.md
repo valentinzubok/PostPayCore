@@ -91,6 +91,21 @@ list_campaigns(offset, limit) / get_events(offset, limit)          paged, no glo
 * **Injection resistance is unit-tested only.** Posts are fenced and flagged in tests; no injection post was run
   against live validators.
 
+## If nobody decides in time
+
+Every stage has a fixed deadline and a fixed default. A default favours one side; it is a rule, not a verdict.
+
+| If | Then | Who gets the money |
+|---|---|---|
+| a post is not ruled, or only partly, by the final deadline | it counts as not approved | its slot returns to the sponsor (`refund_unspent`) |
+| an approved post is not claimed | the slot stays reserved for it | the creator, whenever they `claim` |
+| nobody posts | every slot is unspent | the sponsor, after the final deadline |
+
+Nothing happens by itself: after a deadline somebody has to send the call that closes the stage.
+
+**Ids are case-sensitive**, and the check also lets through a few non-ASCII lookalikes (for example the Kelvin sign
+for `k`): identify a campaign by its sponsor as well as by its id.
+
 ## Live
 
 | | |
