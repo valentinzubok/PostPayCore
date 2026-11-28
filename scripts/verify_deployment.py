@@ -6,6 +6,7 @@ import hashlib
 import json
 import pathlib
 import sys
+import time
 import urllib.request
 
 RPC = "https://studio-dev.genlayer.com/api"
@@ -22,8 +23,16 @@ def on_chain_sha256() -> str:
         data=payload,
         headers={"content-type": "application/json", "user-agent": "postpay-ci"},
     )
-    with urllib.request.urlopen(request, timeout=30) as response:
-        body = json.load(response)
+    # An RPC outage is not a source mismatch: retry, then say which of the two it was.
+    for attempt in range(1, 4):
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                body = json.load(response)
+            break
+        except (OSError, ValueError) as error:
+            if attempt == 3:
+                raise SystemExit(f"COULD NOT CHECK (the RPC did not answer): {error}")
+            time.sleep(20 * attempt)
     if "result" not in body:
         raise SystemExit(f"RPC error: {body.get('error')}")
     return hashlib.sha256(base64.b64decode(body["result"])).hexdigest()
