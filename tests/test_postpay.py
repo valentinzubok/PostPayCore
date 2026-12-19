@@ -614,25 +614,27 @@ def test_a_malformed_agreed_answer_reverts(env, forged):
         (Exception("model down"), "model_failed"),
     ],
 )
-def test_a_malformed_or_unjudgeable_answer_counts_for_nothing(env, reply, reason):
+def test_a_malformed_or_unjudgeable_answer_is_never_an_approval(env, reply, reason):
     mod, gl, c = env
-    open_c(gl, c)
+    open_c(gl, c, rounds="3")
     submit(mod, gl, c, ALICE)
     out = rule(gl, c, reply=reply)
     assert out["finding"] == "unclear" and out["verdict"] == ""
     p = post(c, 0)
     assert p["approve_votes"] == 0 and p["reject_votes"] == 0 and p["rounds"] == 1
+    assert p["unclear_votes"] == 1
     r = json.loads(c.get_round("c1", 0, 1))
     assert r["reason"] == reason and r["outcome"] == "no_vote"
 
 
 def test_an_unclear_round_still_waits_a_full_interval(env):
     mod, gl, c = env
-    open_c(gl, c)
+    open_c(gl, c, rounds="3")
     submit(mod, gl, c, ALICE)
     rule(gl, c, reply={"unjudgeable": True})
     with pytest.raises(user_error(mod), match="next round"):
         rule(gl, c, reply=YES)
+    assert rule(gl, c, wait=HOUR)["verdict"] == ""
     assert rule(gl, c, wait=HOUR)["verdict"] == "approved"
 
 
@@ -712,7 +714,7 @@ def test_a_decided_post_cannot_be_ruled_again(env):
     open_c(gl, c)
     submit(mod, gl, c, ALICE)
     rule(gl, c)
-    with pytest.raises(user_error(mod), match="already decided"):
+    with pytest.raises(user_error(mod), match="round limit is reached"):
         rule(gl, c, wait=HOUR, reply=NO_LINK)
     assert post(c, 0)["verdict"] == "approved"
 
@@ -731,6 +733,128 @@ def test_posts_can_be_ruled_in_any_order(env):
     submit(mod, gl, c, BOB)
     assert rule(gl, c, index=1)["verdict"] == "approved"
     assert rule(gl, c, index=0, reply=NO_LINK)["verdict"] == "rejected"
+
+
+# -- the round limit: never more rulings than the campaign allows --------------------------------
+# Steward rejection: a one-round campaign recorded an unclear ruling, then an approving second
+# round before the deadline, so the post became payable after its round limit and could take a
+# slot from a later submission.
+
+
+def test_steward_one_round_unclear_then_a_second_ruling_is_refused_and_the_slot_goes_to_a_later_post(
+    env,
+):
+    mod, gl, c = env
+    open_c(gl, c, max_posts="1", rounds="1")
+    submit(mod, gl, c, ALICE)
+    submit(mod, gl, c, BOB)
+    out = rule(gl, c, index=0, reply={"unjudgeable": True})
+    assert out["finding"] == "unclear" and out["outcome"] == "final_rejected"
+    assert out["verdict"] == "rejected"
+    p = post(c, 0)
+    assert p["rounds"] == 1 and p["unclear_votes"] == 1 and p["approve_votes"] == 0
+    assert p["decided_reason"] == "no_approval_majority"
+    # The approving second round, a full interval later and well before the final deadline.
+    assert gl.clock + HOUR < camp(c)["final_deadline"]
+    with pytest.raises(user_error(mod), match="round limit is reached: post 0 has had 1 of 1"):
+        rule(gl, c, index=0, reply=YES, wait=HOUR)
+    p = post(c, 0)
+    assert p["rounds"] == 1 and p["verdict"] == "rejected" and p["approve_votes"] == 0
+    assert "error" in json.loads(c.get_round("c1", 0, 2))
+    with pytest.raises(user_error(mod), match="not approved"):
+        claim(gl, c, 0, ALICE)
+    assert camp(c)["approved_count"] == 0 and sched(c)["slots_left"] == 1
+    # The later submission takes the only slot, before the final deadline.
+    assert rule(gl, c, index=1, reply=YES)["verdict"] == "approved"
+    assert payouts(c) == ["rejected", "claimable"]
+    assert claim(gl, c, 1, BOB) == str(GEN)
+    assert gl.transfers == [(BOB, GEN)] and payouts(c) == ["rejected", "paid"]
+
+
+def test_three_rounds_that_fall_short_of_an_approval_majority_are_rejected(env):
+    mod, gl, c = env
+    open_c(gl, c, rounds="3")
+    submit(mod, gl, c, ALICE)
+    assert rule(gl, c, reply=YES)["verdict"] == ""
+    assert rule(gl, c, reply={"unjudgeable": True}, wait=HOUR)["verdict"] == ""
+    out = rule(gl, c, reply=NO_LINK, wait=HOUR)
+    assert out["outcome"] == "final_rejected" and out["verdict"] == "rejected"
+    p = post(c, 0)
+    assert (p["approve_votes"], p["reject_votes"], p["unclear_votes"]) == (1, 1, 1)
+    assert p["decided_reason"] == "no_approval_majority"
+    with pytest.raises(user_error(mod), match="round limit is reached: post 0 has had 3 of 3"):
+        rule(gl, c, reply=YES, wait=HOUR)
+    with pytest.raises(user_error(mod), match="not approved"):
+        claim(gl, c, 0, ALICE)
+    assert payouts(c) == ["rejected"]
+
+
+def test_three_rounds_that_reach_an_approval_majority_are_eligible(env):
+    mod, gl, c = env
+    open_c(gl, c, rounds="3")
+    submit(mod, gl, c, ALICE)
+    assert rule(gl, c, reply=YES)["verdict"] == ""
+    assert rule(gl, c, reply={"unjudgeable": True}, wait=HOUR)["verdict"] == ""
+    out = rule(gl, c, reply=YES, wait=HOUR)
+    assert out["outcome"] == "final_approved" and post(c, 0)["approve_votes"] == 2
+    assert post(c, 0)["decided_reason"] == "approval_majority"
+    assert payouts(c) == ["claimable"]
+    assert claim(gl, c, 0, ALICE) == str(GEN)
+
+
+def test_two_unclear_rounds_of_three_reject_because_no_majority_is_left(env):
+    mod, gl, c = env
+    open_c(gl, c, rounds="3")
+    submit(mod, gl, c, ALICE)
+    rule(gl, c, reply={"unjudgeable": True})
+    out = rule(gl, c, reply={"unjudgeable": True}, wait=HOUR)
+    assert out["verdict"] == "rejected" and post(c, 0)["rounds"] == 2
+    with pytest.raises(user_error(mod), match="already decided"):
+        rule(gl, c, reply=YES, wait=HOUR)
+    assert post(c, 0)["rounds"] == 2 and post(c, 0)["approve_votes"] == 0
+
+
+def test_unclear_rounds_never_buy_an_extra_round(env):
+    """Whatever the answers, a post records at most rounds_required rounds and is final by then."""
+    mod, gl, c = env
+    answers = [YES, NO_LINK, {"unjudgeable": True}, Exception("model down")]
+    rnd = random.Random(11)
+    for n in range(40):
+        cid = "u%d" % n
+        allowed = rnd.choice([1, 3])
+        open_c(gl, c, cid=cid, rounds=str(allowed), r_window=str(10 * HOUR), interval="60")
+        submit(mod, gl, c, ALICE, name="u%d" % n, cid=cid)
+        approvals = 0
+        for k in range(allowed + 2):
+            reply = rnd.choice(answers)
+            try:
+                rule(gl, c, cid=cid, reply=reply, wait=60)
+            except user_error(mod):
+                break
+            approvals += reply is YES
+        p = post(c, 0, cid)
+        assert 1 <= p["rounds"] <= allowed
+        assert p["verdict"] in ("approved", "rejected")
+        assert (p["verdict"] == "approved") == (approvals >= mod.majority(allowed))
+        assert "error" in json.loads(c.get_round(cid, 0, allowed + 1))
+
+
+@pytest.mark.parametrize("allowed", [1, 3])
+def test_the_vote_rule_is_final_at_the_round_limit(env, allowed):
+    mod, _, _ = env
+    need = mod.majority(allowed)
+    for used in range(1, allowed + 1):
+        for approves in range(used + 1):
+            for rejects in range(used - approves + 1):
+                verdict = mod.decide_votes(allowed, used, approves, rejects)
+                if approves >= need:
+                    assert verdict == "approved"
+                elif approves + (allowed - used) < need or rejects >= need:
+                    assert verdict == "rejected"
+                else:
+                    assert verdict == ""
+                if used == allowed:
+                    assert verdict in ("approved", "rejected")
 
 
 # -- the budget goes in submission order, never in ruling order ---------------------------------
@@ -1025,21 +1149,20 @@ def test_every_round_is_kept_with_its_evidence(env):
     mod, gl, c = env
     open_c(gl, c, rounds="3")
     submit(mod, gl, c, ALICE)
-    rule(gl, c, reply={"unjudgeable": True})
-    rule(gl, c, reply=NO_LINK, wait=HOUR)
+    rule(gl, c, reply=NO_LINK)
     rule(gl, c, reply=YES, wait=HOUR)
     rule(gl, c, reply=YES, wait=HOUR)
-    rows = [json.loads(c.get_round("c1", 0, k)) for k in range(1, 5)]
+    rows = [json.loads(c.get_round("c1", 0, k)) for k in range(1, 4)]
     assert [r["outcome"] for r in rows] == [
-        "no_vote",
         "vote_reject",
         "vote_approve",
         "final_approved",
     ]
     for r in rows:
         assert r["post_hash"] == post(c, 0)["content_hash"] and r["by"] == STRANGER
-        assert r["at_text"].endswith("UTC")
-    assert rows[1]["elements"] == [True, False, True] and rows[1]["approved"] is False
+        assert r["at_text"].endswith("UTC") and r["rounds_allowed"] == 3
+    assert rows[0]["elements"] == [True, False, True] and rows[0]["approved"] is False
+    assert "error" in json.loads(c.get_round("c1", 0, 4))
 
 
 def test_unknown_lookups_return_an_error_not_a_crash(env):
@@ -1235,6 +1358,15 @@ def test_the_books_balance_through_a_random_run(env):
         except user_error(mod):
             pass
     assert gl.balance == 0 and books(gl, c)
+    for cid in cids:
+        allowed = camp(c, cid)["rounds_required"]
+        for i in range(camp(c, cid)["post_count"]):
+            p = post(c, i, cid)
+            assert p["rounds"] <= allowed
+            if p["rounds"] == allowed:
+                assert p["verdict"] in ("approved", "rejected")
+            if p["verdict"] == "approved":
+                assert p["approve_votes"] >= mod.majority(allowed)
     paid = {a for a, _ in gl.transfers}
     assert paid <= set(people + [SPONSOR])
 

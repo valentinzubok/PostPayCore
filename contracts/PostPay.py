@@ -35,6 +35,10 @@ from datetime import datetime, timezone
 #                   answer, per required element, present or missing, and MUST AGREE ON `approved`
 #                   (every element present). A round in which they disagree reverts and records
 #                   nothing. rounds_required (1 or 3) rounds decide by majority, counted in code.
+#                   A post never has more than rounds_required recorded rounds: a call for one
+#                   more reverts. An unclear round is a used round that is not an approval, so it
+#                   cannot buy an extra round; once an approval majority can no longer be reached
+#                   (at the latest when the last round is used) the post is final as rejected.
 #   claim           the creator of an approved post. The first max_posts approved posts IN
 #                   SUBMISSION ORDER are paid, so a post's place in the budget is fixed by when it
 #                   was submitted, never by when it was ruled. Before the final deadline a claim
@@ -473,6 +477,24 @@ def majority(rounds_required: int) -> int:
     return int(rounds_required) // 2 + 1
 
 
+def decide_votes(rounds_allowed: int, rounds_used: int, approves: int, rejects: int) -> str:
+    """The verdict after `rounds_used` recorded rounds of at most `rounds_allowed`.
+
+    Approved only by an approval majority of the configured rounds. Every round that is not an
+    approval (a rejection or an unclear round) uses up one of the configured rounds, so as soon
+    as the rounds left cannot bring the approvals to a majority the post is rejected - at the
+    latest when the last configured round is used. A rejection majority is also final."""
+    need = majority(rounds_allowed)
+    if approves >= need:
+        return VERDICT_APPROVED
+    if rejects >= need:
+        return VERDICT_REJECTED
+    rounds_left = int(rounds_allowed) - int(rounds_used)
+    if rounds_left <= 0 or approves + rounds_left < need:
+        return VERDICT_REJECTED
+    return VERDICT_PENDING
+
+
 class PostPay(gl.contract.Contract):
     campaigns: TreeMap[str, str]
     campaign_order: DynArray[str]
@@ -702,8 +724,10 @@ class PostPay(gl.contract.Contract):
             "last_round_at": 0,
             "approve_votes": 0,
             "reject_votes": 0,
+            "unclear_votes": 0,
             "verdict": VERDICT_PENDING,
             "decided_by": "",
+            "decided_reason": "",
             "decided_at": 0,
             "claimed": False,
             "injection_flags": injection_flags(page["text"])[:6],
@@ -731,6 +755,20 @@ class PostPay(gl.contract.Contract):
                 + "; an unruled post counts as not approved"
             )
         post = self._get_post(cid, int(index))
+        allowed = int(c["rounds_required"])
+        if int(post["rounds"]) >= allowed:
+            # The round limit is checked first: no call can record a ruling beyond it,
+            # whatever the earlier rounds found.
+            raise gl.vm.UserError(
+                "the round limit is reached: post "
+                + str(int(index))
+                + " has had "
+                + str(int(post["rounds"]))
+                + " of "
+                + str(allowed)
+                + " ruling round(s); its verdict is "
+                + (post["verdict"] or "pending")
+            )
         if post["verdict"] != VERDICT_PENDING:
             raise gl.vm.UserError("this post is already decided: " + post["verdict"])
         if int(post["rounds"]) > 0:
@@ -765,12 +803,30 @@ class PostPay(gl.contract.Contract):
             else:
                 post["reject_votes"] = int(post["reject_votes"]) + 1
                 outcome = "vote_reject"
-        need = majority(c["rounds_required"])
-        if int(post["approve_votes"]) >= need or int(post["reject_votes"]) >= need:
-            post["verdict"] = (
-                VERDICT_APPROVED if int(post["approve_votes"]) >= need else VERDICT_REJECTED
-            )
+        else:
+            post["unclear_votes"] = int(post.get("unclear_votes", 0)) + 1
+        decision = decide_votes(
+            allowed,
+            int(post["rounds"]),
+            int(post["approve_votes"]),
+            int(post["reject_votes"]),
+        )
+        if decision != VERDICT_PENDING:
+            post["verdict"] = decision
             post["decided_by"] = "code" if finding == FINDING_CODE else "validators"
+            post["decided_reason"] = (
+                "disclosure_missing"
+                if finding == FINDING_CODE
+                else (
+                    "approval_majority"
+                    if decision == VERDICT_APPROVED
+                    else (
+                        "rejection_majority"
+                        if int(post["reject_votes"]) >= majority(allowed)
+                        else "no_approval_majority"
+                    )
+                )
+            )
             post["decided_at"] = now
             c["decided_count"] = int(c["decided_count"]) + 1
             if post["verdict"] == VERDICT_APPROVED:
@@ -793,6 +849,8 @@ class PostPay(gl.contract.Contract):
             "outcome": outcome,
             "approve_votes": int(post["approve_votes"]),
             "reject_votes": int(post["reject_votes"]),
+            "unclear_votes": int(post.get("unclear_votes", 0)),
+            "rounds_allowed": allowed,
             "verdict": post["verdict"],
             "injection_flags": flags[:6],
         }
@@ -978,6 +1036,8 @@ class PostPay(gl.contract.Contract):
                     "rounds": int(p.get("rounds", 0)),
                     "approve_votes": int(p.get("approve_votes", 0)),
                     "reject_votes": int(p.get("reject_votes", 0)),
+                    "unclear_votes": int(p.get("unclear_votes", 0)),
+                    "rounds_allowed": int(c["rounds_required"]),
                     "payout_state": payout_state,
                 }
             )
