@@ -1,0 +1,1 @@
+#ad Paid post. PostPay holds a sponsor's whole budget in escrow before anyone posts, and GenLayer validators check each post against the brief, so creators who did what was asked are paid. Repo: https://github.com/valentinzubok/PostPay - claim pp-2265d2b87506bd12

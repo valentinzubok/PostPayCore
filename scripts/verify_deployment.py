@@ -10,7 +10,7 @@ import time
 import urllib.request
 
 RPC = "https://studio-dev.genlayer.com/api"
-ADDRESS = "0x037A89580b51b058F1B9163f1a8818dDd1e01363"
+ADDRESS = "0x5ED40940ECF4E76AaEeE341C9fDf162C7D477b5C"
 SOURCE = pathlib.Path(__file__).resolve().parents[1] / "contracts" / "PostPay.py"
 
 
